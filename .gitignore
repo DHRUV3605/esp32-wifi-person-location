@@ -1,0 +1,12 @@
+# ESP-IDF build output
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+# Your own Wi-Fi settings
+firmware/main/app_conf.h
+# Editor and tool files
+.vscode/
+.clangd
+__pycache__/
+*.tmp

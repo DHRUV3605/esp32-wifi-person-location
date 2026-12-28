@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion grid</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: system-ui, sans-serif;
+         background: #0f141b; color: #e8edf3; }
+  main { display: flex; flex-wrap: wrap; gap: 24px; justify-content: center; }
+  h1 { font-size: 26px; text-align: center; min-height: 34px; margin: 12px; }
+  h1.big { font-size: 48px; color: #40c4ff; }
+  h2 { font-size: 16px; margin: 0 0 6px; }
+  .map { width: min(92vw, 620px); }
+  svg { width: 100%; background: #171e27; border-radius: 12px; }
+  text { fill: #e8edf3; font-size: 18px; text-anchor: middle; }
+  aside { width: min(92vw, 340px); }
+  .card { background: #171e27; border-radius: 12px; padding: 14px;
+          margin-bottom: 14px; }
+  .dot { display: inline-block; width: 34px; line-height: 34px;
+         margin-right: 6px; border-radius: 50%; text-align: center;
+         background: #3a4350; }
+  .dot.on { background: #2e9e5b; }
+  .cells { display: grid; gap: 6px; margin-top: 8px; }
+  button { padding: 11px 4px; border: 0; border-radius: 8px; cursor: pointer;
+           background: #2b3542; color: #e8edf3; font-size: 14px; }
+  button.main { width: 100%; background: #1769aa; font-size: 15px; }
+  button.done { background: #24573b; }
+  button.weak { background: #7a4b12; }
+  button.wide { width: 100%; margin-top: 8px; }
+  button:disabled { opacity: .45; cursor: default; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 3px 0; }
+  td + td { text-align: right; }
+  .hot { color: #ffb020; font-weight: 700; }
+  p { margin: 8px 0; font-size: 14px; line-height: 1.4; color: #aab4c0; }
+  p.hot { color: #ffb020; }
+  button.picked { background: #b0442f; }
+  .big-score { font-size: 40px; font-weight: 700; color: #40c4ff;
+               margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1 id="title">Connecting...</h1>
+<main>
+  <div class="map"><svg id="map" viewBox="0 0 600 600"></svg></div>
+  <aside>
+    <div class="card"><div id="boards"></div><p id="rates"></p>
+      <p id="mode"></p>
+      <p id="message" class="hot"></p>
+      <button id="stop" class="wide" hidden>Stop</button></div>
+    <div class="card">
+      <h2>Testing</h2>
+      <p id="testText"></p>
+      <div id="pick" class="cells"></div>
+      <label id="learnRow" style="display:block; margin-top:8px">
+        <input type="checkbox" id="learn"> Learn from my answer</label>
+      <div id="testScore"></div>
+      <button id="testStart" class="main wide">Start testing</button>
+      <button id="testGo" class="main wide">Go: move now</button>
+      <button id="submit" class="main wide">Submit my boxes</button>
+      <button id="nobody" class="wide">Nobody was there</button>
+      <button id="skip" class="wide">Skip this one</button>
+      <button id="finish" class="wide">Finish testing</button>
+      <button id="closeTest" class="wide">Close results</button>
+    </div>
+    <div class="card">
+      <h2>1. One person</h2>
+      <button id="autoOne" class="main"></button>
+      <div id="one" class="cells"></div>
+      <button id="empty" class="wide">Empty room only</button>
+    </div>
+    <div class="card">
+      <h2>2. Two people</h2>
+      <button id="autoTwo" class="main"></button>
+      <div id="two" class="cells"
+           style="grid-template-columns: repeat(3, 1fr)"></div>
+    </div>
+    <div class="card" id="threeCard">
+      <h2>3. Three people</h2>
+      <button id="autoThree" class="main"></button>
+      <div id="three" class="cells"
+           style="grid-template-columns: repeat(2, 1fr)"></div>
+    </div>
+    <div class="card"><h2>Movement on each path</h2>
+      <table id="links"></table></div>
+    <button id="clear" class="wide">Clear training</button>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const names = "ABCDE";
+const label = cells => cells.map(c => c + 1).join(" + ");
+const send = path => fetch(path, {method: "POST"});
+let buttons = null;
+let spoken = "";
+let picks = null;            // Buttons for "where were you really?"
+const picked = new Set();    // The boxes the user has ticked
+let phaseNow = "";
+
+// Reads the instructions aloud, so nobody has to look at the screen
+function say(text) {
+  if (text === spoken) return;
+  spoken = text;
+  try {
+    speechSynthesis.cancel();
+    if (text) speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  } catch (e) { /* No voice in this browser */ }
+}
+
+function makeButtons(s) {
+  $("one").style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
+  $("threeCard").hidden = !s.cases.some(c => c.cells.length === 3);
+  buttons = s.cases.map(c => {
+    const b = document.createElement("button");
+    b.onclick = () => send("/train/" + c.cells.join("-"));
+    return b;
+  });
+  for (let r = s.rows - 1; r >= 0; r--) {    // Top row first, like the map
+    for (let c = 0; c < s.cols; c++) {
+      $("one").appendChild(buttons[r * s.cols + c]);
+    }
+  }
+  buttons.forEach((b, i) => {
+    const people = s.cases[i].cells.length;
+    if (people > 1) $(people === 2 ? "two" : "three").appendChild(b);
+  });
+}
+
+function drawMap(s, shown, live) {
+  const k = 500 / s.width, tall = s.depth * k;
+  const w = 500 / s.cols, h = tall / s.rows, bottom = tall + 50;
+  const px = p => [50 + p[0] * k, bottom - p[1] * k];
+  $("map").setAttribute("viewBox", `0 0 600 ${tall + 100}`);
+  let svg = "";
+  for (let i = 0; i < s.cols * s.rows; i++) {
+    const x = 50 + (i % s.cols) * w;
+    const y = bottom - (Math.floor(i / s.cols) + 1) * h;
+    const mark = shown.includes(i);
+    const target = s.record && s.record.cells.includes(i);
+    const fill = mark ? `rgba(255,70,50,${live ? 0.9 : 0.25})` :
+      target ? "rgba(64,196,255,0.25)" : "none";
+    // The number sits towards the outside, clear of the signal paths
+    const cx = x + w / 2, cy = y + h / 2;
+    const tx = cx + Math.sign(Math.round(cx - 300)) * w * 0.3;
+    const ty = cy + Math.sign(Math.round(cy - 50 - tall / 2)) * h * 0.3;
+    svg += `<rect x="${x + 2}" y="${y + 2}" width="${w - 4}"
+      height="${h - 4}" rx="8" fill="${fill}"
+      stroke="${target ? "#40c4ff" : mark ? "#ff5a3c" : "#333f4d"}"
+      stroke-width="${target || mark ? 5 : 2}"/>
+      <text x="${tx}" y="${ty + 6}">${i + 1}</text>`;
+  }
+  for (const [a, b, v] of s.links) {
+    const p = px(s.nodes[a]), q = px(s.nodes[b]), hot = v > s.start;
+    svg += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"
+      stroke="${v === null ? "#7a2d2d" : hot ? "#ffb020" : "#566375"}"
+      stroke-width="${hot ? Math.min(2 + v, 10) : 1.5}" opacity="0.7"/>`;
+  }
+  s.nodes.forEach((n, i) => {
+    const [x, y] = px(n), on = s.online.includes(names[i]);
+    svg += `<circle cx="${x}" cy="${y}" r="17"
+      fill="${on ? "#2e9e5b" : "#3a4350"}"/>
+      <text x="${x}" y="${y + 6}">${names[i]}</text>`;
+  });
+  $("map").innerHTML = svg;
+}
+
+function drawTitle(s, shown, live) {
+  const r = s.record;
+  let title = "Waiting for movement";
+  if (r) {
+    const place = r.cells.length ? "square " + label(r.cells) : "";
+    const voice = !place ? "Leave the square and keep still" :
+      r.cells.length > 1 ? "One in square " + r.cells.map(c => c + 1)
+        .join(", one in square ") : "Go to " + place;
+    if (r.wait > 0) {
+      title = (place ? `Go to ${place}: ` : "Leave the square: ") +
+        Math.ceil(r.wait);
+      say(voice);
+    } else {
+      title = (place ? `Keep moving in ${place}: ` : "Keep still: ") +
+        Math.ceil(r.left);
+      say(place ? "Keep moving" : "Keep still");
+    }
+  } else {
+    say(spoken && spoken !== "Finished" ? "Finished" : spoken);
+    const who = shown.length > 1 ? `${shown.length} people: squares ` :
+      "1 person: square ";
+    const age = Math.round(s.age);
+    const ago = age < 60 ? age + " s" : Math.floor(age / 60) + " min";
+    if (live) {
+      title = s.trained ?
+        who + label(shown) + ` (${Math.round(s.sure * 100)}%)` :
+        `Movement near square ${label(shown)} (rough)`;
+    } else if (shown.length) {
+      title = s.trained ? `Last seen, ${who}${label(shown)}, ${ago} ago` :
+        `Last movement near square ${label(shown)}, ${ago} ago`;
+    }
+  }
+  $("title").textContent = title;
+  $("title").className = r ? "big" : "";
+}
+
+function drawMode(s) {
+  const missing = s.cases.filter(c => c.cells.length === 1 && !c.count);
+  const pairs = s.cases.filter(c => c.cells.length === 2);
+  const recorded = pairs.filter(c => c.count).length;
+  let text;
+  const silent = [...names].filter(n => !s.online.includes(n));
+  if (s.old_boards.length) {
+    text = `Old firmware on board ${s.old_boards.join(", ")}. ` +
+      "Flash it from the pairs\\node folder.";
+  } else if (silent.length === names.length) {
+    text = "No board is reporting. Check their power, and that SERVER_URL " +
+      "in app_conf.h matches the address shown in the server window.";
+  } else if (silent.length) {
+    text = `Board ${silent.join(", ")} is not reporting.`;
+  } else if (s.record) {
+    text = `${s.record.more} more after this one.`;
+  } else if (!s.trained) {
+    text = "Not trained yet, so it can't count people. Press the button " +
+      "under step 1" + (missing.length && missing.length < s.cols * s.rows ?
+      ` or record square ${missing.map(c => label(c.cells)).join(", ")}` :
+      "") + ".";
+  } else if (s.busy) {
+    text = "Learning from your recordings...";
+  } else {
+    text = (s.one === null ? "Trained." :
+      `One person: ${Math.round(s.one * 100)}% right.`) +
+      (s.two === null ? " Two people: not recorded yet, so only guessed." :
+      ` Two people: ${Math.round(s.two * 100)}% right ` +
+      `(${recorded} of ${pairs.length} pairs recorded).`) +
+      (s.three === null ? " Three people: not recorded yet." :
+      ` Three people: ${Math.round(s.three * 100)}% right.`);
+  }
+  $("mode").textContent = text;
+  $("mode").className =
+    s.old_boards.length || silent.length || !s.trained ? "hot" : "";
+  $("message").textContent = s.message;
+}
+
+function makePicks(s) {
+  $("pick").style.gridTemplateColumns = `repeat(${s.cols}, 1fr)`;
+  picks = [];
+  for (let r = s.rows - 1; r >= 0; r--) {    // Top row first, like the map
+    for (let c = 0; c < s.cols; c++) {
+      const i = r * s.cols + c, b = document.createElement("button");
+      b.textContent = i + 1;
+      b.onclick = () => {
+        picked.has(i) ? picked.delete(i) : picked.add(i);
+        b.className = picked.has(i) ? "picked" : "";
+      };
+      picks.push(b);
+      $("pick").appendChild(b);
+    }
+  }
+}
+
+const boxes = cells => cells.length ? "box " + label(cells) : "nobody";
+
+function drawTest(s) {
+  const t = s.test, phase = t.phase;
+  if (phase !== phaseNow) {      // Every new question starts unticked
+    phaseNow = phase;
+    picked.clear();
+    picks.forEach(b => b.className = "");
+  }
+  const show = (id, on) => $(id).style.display = on ? "" : "none";
+  const off = phase === "off", done = phase === "done";
+  show("testStart", off || done);
+  show("closeTest", done);
+  show("testGo", phase === "ready");
+  ["pick", "learnRow", "submit", "nobody"].forEach(
+    id => $(id).style.display = phase !== "ask" ? "none" :
+      id === "pick" ? "grid" : "");
+  show("skip", phase === "wait" || phase === "listen" || phase === "ask");
+  show("finish", !off && !done);
+  $("testStart").disabled = !s.trained || s.record !== null;
+
+  const last = t.results[t.results.length - 1];
+  let text = !s.trained ? "Train first, then you can test." :
+    "Check how often the website is right.";
+  if (phase === "ready") {
+    text = `Test ${t.number}. Press Go, walk to your box, and keep moving.`;
+    if (last) {
+      text = `Last one: you ${boxes(last.actual)}, website ` +
+        (last.heard ? boxes(last.got) : "got no data") + ". " + text;
+    }
+  } else if (phase === "wait") {
+    text = `Walk to your box: ${Math.ceil(t.left)}`;
+  } else if (phase === "listen") {
+    text = `Keep moving: ${Math.ceil(t.left)}`;
+  } else if (phase === "ask") {
+    text = (t.got === null ? "No data arrived, so skip this one." :
+      `I detected ${boxes(t.got)}.`) +
+      " Tick the box or boxes you were really in.";
+  }
+  $("testText").textContent = text;
+
+  const m = t.summary;
+  let score = "";
+  if (done && m) {
+    const pc = (a, b) => b ? Math.round(100 * a / b) : 0;
+    score = `<p>Average accuracy (exactly right)</p>
+      <div class="big-score">${pc(m.exact, m.tests)}%</div>
+      <p>${m.exact} of ${m.tests} tests exactly right<br>
+      Number of people right: ${pc(m.count, m.tests)}%<br>
+      Boxes found: ${m.found} of ${m.boxes}</p><table>` +
+      t.results.map((r, i) => `<tr><td>${i + 1}. You: ${boxes(r.actual)}</td>
+        <td>${r.heard ? boxes(r.got) : "no data"}
+        ${!r.heard ? "" : String(r.actual) === String(r.got) ? "✓" : "✗"}
+        </td></tr>`).join("") + "</table>";
+  }
+  $("testScore").innerHTML = score;
+}
+
+function draw(s) {
+  if (!buttons) makeButtons(s);
+  if (!picks) makePicks(s);
+  const testing = !["off", "done"].includes(s.test.phase);
+  const asking = s.test.phase === "ask";
+  const live = !asking && s.chosen.length > 0;
+  const shown = s.record ? [] : asking ? s.test.got || [] :
+    live ? s.chosen : testing ? [] : s.last;
+  drawMap(s, shown, live || asking);
+  drawTitle(s, shown, live);
+  if (asking) {
+    $("title").textContent = s.test.got === null ? "No data" :
+      `I detected ${boxes(s.test.got)}. Is it right?`;
+  }
+  drawTest(s);
+  drawMode(s);
+  $("boards").innerHTML = [...names].map(n =>
+    `<span class="dot ${s.online.includes(n) ? "on" : ""}">${n}</span>`)
+    .join("");
+  $("rates").textContent = "Reports per second (should be about 5): " +
+    s.rates.map((r, i) => `${names[i]} ${r}`).join(", ");
+  $("rates").className = s.rates.some(r => r < 4) ? "hot" : "";
+  s.cases.forEach((c, i) => {
+    const right = c.right === null ? "" : ` ${Math.round(c.right * 100)}%`;
+    buttons[i].textContent = `${label(c.cells)} (${c.count}x)${right}`;
+    buttons[i].className = !c.count ? "" :
+      c.right !== null && c.right < 0.6 ? "weak" : "done";
+    buttons[i].disabled = s.record !== null || testing;
+  });
+  $("autoOne").textContent = `Start: all squares (${s.minutes[0]} min)`;
+  $("autoTwo").textContent = `Start: all pairs (${s.minutes[1]} min)`;
+  $("autoThree").textContent = `Start: all groups (${s.minutes[2]} min)`;
+  $("empty").className = "wide" + (s.empty ? " done" : "");
+  ["autoOne", "autoTwo", "autoThree", "empty", "clear"].forEach(id => {
+    $(id).disabled = s.record !== null || testing;
+  });
+  $("stop").hidden = s.record === null;
+  $("links").innerHTML = s.links.map(([a, b, v]) =>
+    `<tr class="${v > s.start ? "hot" : ""}"><td>${names[a]}${names[b]}</td>
+     <td>${v === null ? "no signal" : v.toFixed(1)}</td></tr>`).join("");
+}
+
+$("autoOne").onclick = () => send("/auto/one");
+$("autoTwo").onclick = () => send("/auto/two");
+$("autoThree").onclick = () => send("/auto/three");
+$("empty").onclick = () => send("/train/empty");
+$("stop").onclick = () => send("/stop");
+const answer = text => send(
+  `/test/${$("learn").checked ? "learn" : "answer"}/${text}`);
+$("testStart").onclick = () => send("/test/start");
+$("testGo").onclick = () => send("/test/go");
+$("submit").onclick = () => {
+  if (!picked.size) return alert("Tick your box first, or press Nobody.");
+  answer([...picked].sort((a, b) => a - b).join("-"));
+};
+$("nobody").onclick = () => answer("none");
+$("skip").onclick = () => send("/test/skip");
+$("finish").onclick = () => send("/test/finish");
+$("closeTest").onclick = () => send("/test/close");
+$("clear").onclick = () => {
+  if (confirm("Delete all training?")) send("/clear");
+};
+
+async function poll() {
+  try {
+    draw(await (await fetch("/state", {cache: "no-store"})).json());
+  } catch (e) {
+    $("title").textContent = "Server not reachable";
+  }
+  setTimeout(poll, 150);
+}
+poll();
+</script>
+</body>
+</html>
